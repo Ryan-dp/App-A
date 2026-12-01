@@ -2508,29 +2508,34 @@
             selectDate(today);
             switchTab("entry");
         })();
-    </script>
-    const GOOGLE_SHEET_WEB_APP_URL = "https://script.google.com/macros/s/AKfycbzuGPALdrLEZJcYAdOkN_noe0m9arrOZNBbr6Ks6YYEVzc8hlQYFllSsCR0_MNc6b5bfQ/exec";
+        const GOOGLE_SHEET_WEB_APP_URL = "https://script.google.com/macros/s/AKfycbzuGPALdrLEZJcYAdOkN_noe0m9arrOZNBbr6Ks6YYEVzc8hlQYFllSsCR0_MNc6b5bfQ/exec";
 
 function buildSheetRowsFromApp() {
-  const dateInput = document.querySelector('input[type="date"]');
-  const workDate = (dateInput && dateInput.value) ? dateInput.value : new Date().toISOString().slice(0, 10);
+  const inputs = document.querySelectorAll('input[type="date"]');
+  const fromDate = inputs[0]?.value || "";
+  const toDate = inputs[1]?.value || fromDate;
+  const workDate = toDate || fromDate || new Date().toISOString().slice(0, 10);
 
-  // Nếu app của bạn đã có biến/mảng dữ liệu sẵn, hãy trả về mảng đúng cấu trúc bên dưới:
-  // Ví dụ mỗi phần tử gồm: date, staffName, workAmount, tipAmount, workPct, checkPct, cashPct, sharedWork, checkAmount, cashFromWork, totalCash, totalPay
-  if (typeof window.getAppSyncRows === "function") {
-    return window.getAppSyncRows(workDate);
-  }
+  const parseMoney = (txt) => {
+    const clean = String(txt || "").replace(/[^0-9.-]/g, "");
+    return Number(clean) || 0;
+  };
 
-  // Fallback đọc nhanh từ các dòng hiển thị trên bảng/danh sách nếu chưa có hàm getAppSyncRows
   const rows = [];
-  document.querySelectorAll("tr[data-staff], .staff-row, [data-staff-name]").forEach((el) => {
-    const nameEl = el.querySelector('input[type="text"], .staff-name, [data-name]');
-    const staffName = (nameEl ? (nameEl.value || nameEl.textContent) : (el.dataset.staffName || "")).trim();
-    if (!staffName) return;
+  document.querySelectorAll("table tbody tr, tr").forEach((tr) => {
+    const cells = Array.from(tr.querySelectorAll("th, td")).map((c) => c.innerText.trim());
+    if (cells.length < 5) return;
 
-    const numInputs = Array.from(el.querySelectorAll('input[type="number"]'));
-    const workAmount = Number(numInputs[0]?.value || 0);
-    const tipAmount = Number(numInputs[1]?.value || 0);
+    const staffName = cells[0];
+    if (!staffName || /^tên$/i.test(staffName) || /^tổng$/i.test(staffName)) return;
+
+    const workAmount = parseMoney(cells[1]);
+    const tipAmount = parseMoney(cells[2]);
+    const checkAmount = parseMoney(cells[3]);
+    const totalCash = parseMoney(cells[4]);
+    const totalPay = cells[5] ? parseMoney(cells[5]) : (checkAmount + totalCash);
+
+    if (workAmount === 0 && tipAmount === 0 && checkAmount === 0 && totalCash === 0) return;
 
     rows.push({
       date: workDate,
@@ -2539,12 +2544,12 @@ function buildSheetRowsFromApp() {
       tipAmount: tipAmount,
       workPct: 60,
       checkPct: 0,
-      cashPct: 100,
+      cashPct: 0,
       sharedWork: 0,
-      checkAmount: 0,
+      checkAmount: checkAmount,
       cashFromWork: 0,
-      totalCash: 0,
-      totalPay: 0
+      totalCash: totalCash,
+      totalPay: totalPay
     });
   });
 
@@ -2587,5 +2592,6 @@ async function handleSyncGoogleSheet() {
   }
 }
 
+    </script>
 </body>
 </html>
