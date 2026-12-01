@@ -2509,5 +2509,83 @@
             switchTab("entry");
         })();
     </script>
+    const GOOGLE_SHEET_WEB_APP_URL = "https://script.google.com/macros/s/AKfycbzuGPALdrLEZJcYAdOkN_noe0m9arrOZNBbr6Ks6YYEVzc8hlQYFllSsCR0_MNc6b5bfQ/exec";
+
+function buildSheetRowsFromApp() {
+  const dateInput = document.querySelector('input[type="date"]');
+  const workDate = (dateInput && dateInput.value) ? dateInput.value : new Date().toISOString().slice(0, 10);
+
+  // Nếu app của bạn đã có biến/mảng dữ liệu sẵn, hãy trả về mảng đúng cấu trúc bên dưới:
+  // Ví dụ mỗi phần tử gồm: date, staffName, workAmount, tipAmount, workPct, checkPct, cashPct, sharedWork, checkAmount, cashFromWork, totalCash, totalPay
+  if (typeof window.getAppSyncRows === "function") {
+    return window.getAppSyncRows(workDate);
+  }
+
+  // Fallback đọc nhanh từ các dòng hiển thị trên bảng/danh sách nếu chưa có hàm getAppSyncRows
+  const rows = [];
+  document.querySelectorAll("tr[data-staff], .staff-row, [data-staff-name]").forEach((el) => {
+    const nameEl = el.querySelector('input[type="text"], .staff-name, [data-name]');
+    const staffName = (nameEl ? (nameEl.value || nameEl.textContent) : (el.dataset.staffName || "")).trim();
+    if (!staffName) return;
+
+    const numInputs = Array.from(el.querySelectorAll('input[type="number"]'));
+    const workAmount = Number(numInputs[0]?.value || 0);
+    const tipAmount = Number(numInputs[1]?.value || 0);
+
+    rows.push({
+      date: workDate,
+      staffName: staffName,
+      workAmount: workAmount,
+      tipAmount: tipAmount,
+      workPct: 60,
+      checkPct: 0,
+      cashPct: 100,
+      sharedWork: 0,
+      checkAmount: 0,
+      cashFromWork: 0,
+      totalCash: 0,
+      totalPay: 0
+    });
+  });
+
+  return rows;
+}
+
+async function handleSyncGoogleSheet() {
+  const btn = document.getElementById("syncSheetBtn");
+  if (!GOOGLE_SHEET_WEB_APP_URL || GOOGLE_SHEET_WEB_APP_URL.includes("YOUR_WEB_APP_URL")) {
+    alert("Bạn chưa dán link Google Apps Script Web App URL.");
+    return;
+  }
+
+  const rows = buildSheetRowsFromApp();
+  if (!rows || rows.length === 0) {
+    alert("Chưa lấy được dữ liệu nhân viên để gửi lên Sheet.");
+    return;
+  }
+
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Đang đồng bộ...";
+  }
+
+  try {
+    await fetch(GOOGLE_SHEET_WEB_APP_URL, {
+      method: "POST",
+      mode: "no-cors",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify({ rows: rows })
+    });
+    alert("Đã gửi dữ liệu lên Google Sheets!");
+  } catch (err) {
+    alert("Lỗi khi gửi dữ liệu: " + err.message);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "Đồng bộ Sheet";
+    }
+  }
+}
+
 </body>
 </html>
