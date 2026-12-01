@@ -2511,9 +2511,9 @@
         const GOOGLE_SHEET_WEB_APP_URL = "https://script.google.com/macros/s/AKfycbzuGPALdrLEZJcYAdOkN_noe0m9arrOZNBbr6Ks6YYEVzc8hlQYFllSsCR0_MNc6b5bfQ/exec";
 
 function buildSheetRowsFromApp() {
-  const inputs = document.querySelectorAll('input[type="date"]');
-  const fromDate = inputs[0]?.value || "";
-  const toDate = inputs[1]?.value || fromDate;
+  const dateInputs = document.querySelectorAll('input[type="date"]');
+  const fromDate = dateInputs[0] ? dateInputs[0].value : "";
+  const toDate = dateInputs[1] ? dateInputs[1].value : fromDate;
   const workDate = toDate || fromDate || new Date().toISOString().slice(0, 10);
 
   const parseMoney = (txt) => {
@@ -2522,20 +2522,30 @@ function buildSheetRowsFromApp() {
   };
 
   const rows = [];
-  document.querySelectorAll("table tbody tr, tr").forEach((tr) => {
-    const cells = Array.from(tr.querySelectorAll("th, td")).map((c) => c.innerText.trim());
-    if (cells.length < 5) return;
+  const candidates = Array.from(document.querySelectorAll("tr, div"));
 
-    const staffName = cells[0];
-    if (!staffName || /^tên$/i.test(staffName) || /^tổng$/i.test(staffName)) return;
+  candidates.forEach((el) => {
+    if (el.children.length < 3 || el.children.length > 10) return;
+    const text = (el.innerText || "").trim();
+    if (!text || text.length > 250) return;
+    if (!text.includes("$")) return;
+    if (/^tên\b/i.test(text) || /vuốt ngang/i.test(text)) return;
 
-    const workAmount = parseMoney(cells[1]);
-    const tipAmount = parseMoney(cells[2]);
-    const checkAmount = parseMoney(cells[3]);
-    const totalCash = parseMoney(cells[4]);
-    const totalPay = cells[5] ? parseMoney(cells[5]) : (checkAmount + totalCash);
+    const parts = text.split(/\t|\n/).map((s) => s.trim()).filter(Boolean);
+    if (parts.length < 3) return;
+
+    const staffName = parts[0];
+    if (!staffName || staffName.startsWith("$") || /^tổng/i.test(staffName)) return;
+
+    const moneyValues = parts.slice(1).map(parseMoney);
+    const workAmount = moneyValues[0] || 0;
+    const tipAmount = moneyValues[1] || 0;
+    const checkAmount = moneyValues[2] || 0;
+    const totalCash = moneyValues[3] || 0;
+    const totalPay = moneyValues[4] || (checkAmount + totalCash);
 
     if (workAmount === 0 && tipAmount === 0 && checkAmount === 0 && totalCash === 0) return;
+    if (rows.some((r) => r.staffName === staffName && r.workAmount === workAmount && r.totalCash === totalCash)) return;
 
     rows.push({
       date: workDate,
