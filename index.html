@@ -2510,7 +2510,7 @@
         })();
         const GOOGLE_SHEET_WEB_APP_URL = "https://script.google.com/macros/s/AKfycbzuGPALdrLEZJcYAdOkN_noe0m9arrOZNBbr6Ks6YYEVzc8hlQYFllSsCR0_MNc6b5bfQ/exec";
 
-function buildSheetRowsFromApp() {
+        function buildSheetRowsFromApp() {
   const dateInputs = document.querySelectorAll('input[type="date"]');
   const fromDate = dateInputs[0] ? dateInputs[0].value : "";
   const toDate = dateInputs[1] ? dateInputs[1].value : fromDate;
@@ -2522,49 +2522,64 @@ function buildSheetRowsFromApp() {
   };
 
   const rows = [];
-  const candidates = Array.from(document.querySelectorAll("tr, div"));
+  const tables = document.querySelectorAll("table");
 
-  candidates.forEach((el) => {
-    if (el.children.length < 3 || el.children.length > 10) return;
-    const text = (el.innerText || "").trim();
-    if (!text || text.length > 250) return;
-    if (!text.includes("$")) return;
-    if (/^tên\b/i.test(text) || /vuốt ngang/i.test(text)) return;
+  tables.forEach((table) => {
+    const headerCells = Array.from(table.querySelectorAll("thead th, tr:first-child th, tr:first-child td"))
+      .map((el) => (el.innerText || "").trim().toLowerCase());
 
-    const parts = text.split(/\t|\n/).map((s) => s.trim()).filter(Boolean);
-    if (parts.length < 3) return;
+    if (headerCells.length < 3) return;
 
-    const staffName = parts[0];
-    if (!staffName || staffName.startsWith("$") || /^tổng/i.test(staffName)) return;
+    const findColIndex = (keywords, fallbackIdx) => {
+      const idx = headerCells.findIndex((h) => keywords.some((k) => h.includes(k)));
+      return idx !== -1 ? idx : fallbackIdx;
+    };
 
-    const moneyValues = parts.slice(1).map(parseMoney);
-    const workAmount = moneyValues[0] || 0;
-    const tipAmount = moneyValues[1] || 0;
-    const checkAmount = moneyValues[2] || 0;
-    const totalCash = moneyValues[3] || 0;
-    const totalPay = moneyValues[4] || (checkAmount + totalCash);
+    const nameIdx = findColIndex(["tên", "nhân viên", "name"], 0);
+    const workIdx = findColIndex(["tiền làm", "làm"], -1);
+    const tipIdx = findColIndex(["tiền tip", "tip"], -1);
+    const checkIdx = findColIndex(["tiền check", "check"], -1);
+    const cashIdx = findColIndex(["tiền mặt", "mặt"], -1);
+    const totalIdx = findColIndex(["tổng nhận", "tổng"], -1);
 
-    if (workAmount === 0 && tipAmount === 0 && checkAmount === 0 && totalCash === 0) return;
-    if (rows.some((r) => r.staffName === staffName && r.workAmount === workAmount && r.totalCash === totalCash)) return;
+    const bodyRows = Array.from(table.querySelectorAll("tbody tr, tr"));
+    bodyRows.forEach((tr) => {
+      const cells = Array.from(tr.querySelectorAll("th, td")).map((c) => (c.innerText || "").trim());
+      if (cells.length < 3) return;
 
-    rows.push({
-      date: workDate,
-      staffName: staffName,
-      workAmount: workAmount,
-      tipAmount: tipAmount,
-      workPct: 60,
-      checkPct: 0,
-      cashPct: 0,
-      sharedWork: 0,
-      checkAmount: checkAmount,
-      cashFromWork: 0,
-      totalCash: totalCash,
-      totalPay: totalPay
+      const staffName = cells[nameIdx] || "";
+      if (!staffName || /^tên$/i.test(staffName) || /^tổng$/i.test(staffName) || staffName.startsWith("$")) return;
+
+      const workAmount = workIdx >= 0 && cells[workIdx] ? parseMoney(cells[workIdx]) : 0;
+      const tipAmount = tipIdx >= 0 && cells[tipIdx] ? parseMoney(cells[tipIdx]) : 0;
+      const checkAmount = checkIdx >= 0 && cells[checkIdx] ? parseMoney(cells[checkIdx]) : 0;
+      const totalCash = cashIdx >= 0 && cells[cashIdx] ? parseMoney(cells[cashIdx]) : 0;
+      const totalPay = totalIdx >= 0 && cells[totalIdx]
+        ? parseMoney(cells[totalIdx])
+        : (checkAmount + totalCash);
+
+      if (workAmount === 0 && tipAmount === 0 && checkAmount === 0 && totalCash === 0) return;
+
+      rows.push({
+        date: workDate,
+        staffName: staffName,
+        workAmount: workAmount,
+        tipAmount: tipAmount,
+        workPct: 60,
+        checkPct: 0,
+        cashPct: 0,
+        sharedWork: 0,
+        checkAmount: checkAmount,
+        cashFromWork: 0,
+        totalCash: totalCash,
+        totalPay: totalPay
+      });
     });
   });
 
   return rows;
 }
+
 
 async function handleSyncGoogleSheet() {
   const btn = document.getElementById("syncSheetBtn");
@@ -2601,6 +2616,311 @@ async function handleSyncGoogleSheet() {
     }
   }
 }
+(function initAppEnhancements() {
+  const COL_ORDER_KEY = "appA_custom_col_order_v1";
+  const EXTRA_STAFF_KEY = "appA_extra_staff_v1";
+  const HIDDEN_STAFF_KEY = "appA_hidden_staff_v1";
+
+  function getSavedJson(key, fallback) {
+    try {
+      const raw = localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : fallback;
+    } catch (e) {
+      return fallback;
+    }
+  }
+
+  function saveJson(key, val) {
+    try {
+      localStorage.setItem(key, JSON.stringify(val));
+    } catch (e) {}
+  }
+
+  // 1. Tạo thanh điều khiển Thêm/Xóa nhân viên & Đổi thứ tự cột trên Bảng Check & Tiền Mặt
+  function setupControls() {
+    const syncBtn = document.getElementById("syncSheetBtn");
+    if (!syncBtn || document.getElementById("appAControlPanel")) return;
+
+    const panel = document.createElement("div");
+    panel.id = "appAControlPanel";
+    panel.style.cssText = "margin-top:12px;padding:12px;border:1px solid #e2e0d8;border-radius:12px;background:#faf9f5;font-size:14px;";
+
+    panel.innerHTML = `
+      <div style="font-weight:600;margin-bottom:8px;color:#1c1b18;">Tùy chỉnh Nhân viên & Thứ tự cột</div>
+      <div style="display:flex;gap:8px;margin-bottom:10px;">
+        <input id="newStaffNameInput" type="text" placeholder="Nhập tên nhân viên mới..." style="flex:1;padding:8px 10px;border:1px solid #ccc;border-radius:8px;font-size:14px;" />
+        <button id="addStaffCustomBtn" type="button" style="padding:8px 12px;border:none;border-radius:8px;background:#1c1b18;color:#fff;font-weight:600;">+ Thêm NV</button>
+      </div>
+      <div id="customStaffChips" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;"></div>
+      <div style="font-weight:600;margin-bottom:6px;color:#1c1b18;">Thứ tự cột Bảng Check & Tiền Mặt (bấm để đổi chỗ):</div>
+      <div id="colOrderChips" style="display:flex;flex-wrap:wrap;gap:6px;"></div>
+    `;
+
+    syncBtn.parentNode.insertBefore(panel, syncBtn.nextSibling);
+
+    document.getElementById("addStaffCustomBtn").addEventListener("click", () => {
+      const inp = document.getElementById("newStaffNameInput");
+      const name = (inp.value || "").trim();
+      if (!name) return;
+      const extras = getSavedJson(EXTRA_STAFF_KEY, []);
+      if (!extras.includes(name)) {
+        extras.push(name);
+        saveJson(EXTRA_STAFF_KEY, extras);
+      }
+      const hidden = getSavedJson(HIDDEN_STAFF_KEY, []).filter((x) => x !== name);
+      saveJson(HIDDEN_STAFF_KEY, hidden);
+      inp.value = "";
+      applyAllCustomizations();
+    });
+
+    renderColOrderChips();
+    applyAllCustomizations();
+  }
+
+  // 2. Đổi thứ tự cột trên bảng hiển thị
+  function getDefaultColOrder() {
+    return ["TIỀN LÀM", "TIỀN TIP", "TIỀN CHECK", "TIỀN MẶT"];
+  }
+
+  function renderColOrderChips() {
+    const container = document.getElementById("colOrderChips");
+    if (!container) return;
+    const order = getSavedJson(COL_ORDER_KEY, getDefaultColOrder());
+    container.innerHTML = "";
+
+    order.forEach((colName, idx) => {
+      const chip = document.createElement("div");
+      chip.style.cssText = "display:inline-flex;align-items:center;gap:4px;padding:5px 8px;background:#fff;border:1px solid #d5d2c8;border-radius:8px;font-size:12px;font-weight:600;";
+      chip.innerHTML = `
+        <button type="button" data-dir="-1" style="border:none;background:none;padding:0 4px;font-weight:bold;cursor:pointer;">←</button>
+        <span>${colName}</span>
+        <button type="button" data-dir="1" style="border:none;background:none;padding:0 4px;font-weight:bold;cursor:pointer;">→</button>
+      `;
+      chip.querySelectorAll("button").forEach((b) => {
+        b.addEventListener("click", () => {
+          const dir = Number(b.getAttribute("data-dir"));
+          const targetIdx = idx + dir;
+          if (targetIdx < 0 || targetIdx >= order.length) return;
+          const next = [...order];
+          const tmp = next[idx];
+          next[idx] = next[targetIdx];
+          next[targetIdx] = tmp;
+          saveJson(COL_ORDER_KEY, next);
+          renderColOrderChips();
+          applyColumnOrder();
+        });
+      });
+      container.appendChild(chip);
+    });
+  }
+
+  function applyColumnOrder() {
+    const order = getSavedJson(COL_ORDER_KEY, getDefaultColOrder());
+    const tables = document.querySelectorAll("table");
+
+    tables.forEach((table) => {
+      const allRows = Array.from(table.querySelectorAll("tr"));
+      if (allRows.length < 2) return;
+
+      const headerCells = Array.from(allRows[0].querySelectorAll("th, td"));
+      if (headerCells.length < 5) return;
+
+      // Lưu thứ tự gốc nếu chưa lưu
+      allRows.forEach((tr) => {
+        const cells = Array.from(tr.children);
+        cells.forEach((cell, i) => {
+          if (!cell.hasAttribute("data-orig-col")) {
+            cell.setAttribute("data-orig-col", String(i));
+          }
+        });
+      });
+
+      const origHeaders = Array.from(allRows[0].children)
+        .sort((a, b) => Number(a.getAttribute("data-orig-col")) - Number(b.getAttribute("data-orig-col")))
+        .map((c) => (c.innerText || "").trim().toUpperCase());
+
+      const findOrigIdx = (label) => origHeaders.findIndex((h) => h.includes(label));
+      const mappedIndices = [0]; // Giữ cột TÊN ở đầu
+      order.forEach((label) => {
+        const idx = findOrigIdx(label);
+        if (idx > 0 && !mappedIndices.includes(idx)) mappedIndices.push(idx);
+      });
+      origHeaders.forEach((_, idx) => {
+        if (!mappedIndices.includes(idx)) mappedIndices.push(idx);
+      });
+
+      allRows.forEach((tr) => {
+        const sortedOrig = Array.from(tr.children).sort(
+          (a, b) => Number(a.getAttribute("data-orig-col")) - Number(b.getAttribute("data-orig-col"))
+        );
+        if (sortedOrig.length !== mappedIndices.length) return;
+        mappedIndices.forEach((origIdx) => {
+          if (sortedOrig[origIdx]) tr.appendChild(sortedOrig[origIdx]);
+        });
+      });
+    });
+  }
+
+  // 3. Áp dụng thêm/ẩn nhân viên trên bảng và chip xóa
+  function applyAllCustomizations() {
+    const extras = getSavedJson(EXTRA_STAFF_KEY, []);
+    const hidden = getSavedJson(HIDDEN_STAFF_KEY, []);
+    const chipBox = document.getElementById("customStaffChips");
+
+    const tables = document.querySelectorAll("table");
+    const detectedNames = [];
+
+    tables.forEach((table) => {
+      const tbody = table.querySelector("tbody") || table;
+      const rows = Array.from(tbody.querySelectorAll("tr"));
+      if (rows.length < 2) return;
+
+      // Xóa các dòng nhân viên thêm cũ trước khi render lại
+      rows.forEach((tr) => {
+        if (tr.getAttribute("data-custom-staff-row") === "1") tr.remove();
+      });
+
+      const baseRows = Array.from(tbody.querySelectorAll("tr"));
+      let templateRow = null;
+      let totalRow = null;
+
+      baseRows.forEach((tr) => {
+        const firstCell = tr.querySelector("th, td");
+        if (!firstCell) return;
+        const txt = (firstCell.innerText || "").trim();
+        if (!txt || /^tên$/i.test(txt)) return;
+
+        if (txt.startsWith("$") || /^tổng/i.test(txt)) {
+          totalRow = tr;
+          return;
+        }
+
+        if (!templateRow) templateRow = tr;
+        if (!detectedNames.includes(txt)) detectedNames.push(txt);
+
+        tr.style.display = hidden.includes(txt) ? "none" : "";
+      });
+
+      if (templateRow) {
+        extras.forEach((extraName) => {
+          if (detectedNames.includes(extraName) || hidden.includes(extraName)) return;
+          const clone = templateRow.cloneNode(true);
+          clone.setAttribute("data-custom-staff-row", "1");
+          clone.style.display = "";
+          const cells = clone.querySelectorAll("th, td");
+          if (cells[0]) cells[0].innerText = extraName;
+          for (let i = 1; i < cells.length; i++) {
+            cells[i].innerText = "$0.00";
+          }
+          if (totalRow && totalRow.parentNode === tbody) {
+            tbody.insertBefore(clone, totalRow);
+          } else {
+            tbody.appendChild(clone);
+          }
+          detectedNames.push(extraName);
+        });
+      }
+    });
+
+    if (chipBox) {
+      chipBox.innerHTML = "";
+      const allStaff = Array.from(new Set([...detectedNames, ...extras, ...hidden]));
+      allStaff.forEach((name) => {
+        const isHidden = hidden.includes(name);
+        const tag = document.createElement("span");
+        tag.style.cssText = `display:inline-flex;align-items:center;gap:6px;padding:4px 8px;border-radius:999px;font-size:12px;border:1px solid #ccc;background:${isHidden ? "#eee" : "#fff"};opacity:${isHidden ? "0.65" : "1"};`;
+        tag.innerHTML = `<span>${name}</span><button type="button" style="border:none;background:none;color:#b91c1c;font-weight:bold;cursor:pointer;">${isHidden ? "Khôi phục" : "✕"}</button>`;
+        tag.querySelector("button").addEventListener("click", () => {
+          let curHidden = getSavedJson(HIDDEN_STAFF_KEY, []);
+          let curExtras = getSavedJson(EXTRA_STAFF_KEY, []);
+          if (isHidden) {
+            curHidden = curHidden.filter((x) => x !== name);
+          } else {
+            if (curExtras.includes(name)) {
+              curExtras = curExtras.filter((x) => x !== name);
+            } else {
+              curHidden.push(name);
+            }
+          }
+          saveJson(HIDDEN_STAFF_KEY, curHidden);
+          saveJson(EXTRA_STAFF_KEY, curExtras);
+          applyAllCustomizations();
+        });
+        chipBox.appendChild(tag);
+      });
+    }
+
+    applyColumnOrder();
+  }
+
+  // Ghi đè hàm đọc dữ liệu đồng bộ để luôn đọc đúng theo tên cột (kể cả khi đổi thứ tự cột)
+  window.buildSheetRowsFromApp = function () {
+    const dateInputs = document.querySelectorAll('input[type="date"]');
+    const fromDate = dateInputs[0] ? dateInputs[0].value : "";
+    const toDate = dateInputs[1] ? dateInputs[1].value : fromDate;
+    const workDate = toDate || fromDate || new Date().toISOString().slice(0, 10);
+
+    const parseMoney = (txt) => {
+      const clean = String(txt || "").replace(/[^0-9.-]/g, "");
+      return Number(clean) || 0;
+    };
+
+    const rows = [];
+    document.querySelectorAll("table").forEach((table) => {
+      const headerCells = Array.from(table.querySelectorAll("thead th, tr:first-child th, tr:first-child td"))
+        .map((el) => (el.innerText || "").trim().toLowerCase());
+      if (headerCells.length < 3) return;
+
+      const findIdx = (keys, fb) => {
+        const idx = headerCells.findIndex((h) => keys.some((k) => h.includes(k)));
+        return idx !== -1 ? idx : fb;
+      };
+
+      const nameIdx = findIdx(["tên", "nhân viên"], 0);
+      const workIdx = findIdx(["tiền làm", "làm"], -1);
+      const tipIdx = findIdx(["tiền tip", "tip"], -1);
+      const checkIdx = findIdx(["tiền check", "check"], -1);
+      const cashIdx = findIdx(["tiền mặt", "mặt"], -1);
+
+      table.querySelectorAll("tbody tr, tr").forEach((tr) => {
+        if (tr.style.display === "none") return;
+        const cells = Array.from(tr.querySelectorAll("th, td")).map((c) => (c.innerText || "").trim());
+        if (cells.length < 3) return;
+
+        const staffName = cells[nameIdx] || "";
+        if (!staffName || /^tên$/i.test(staffName) || /^tổng/i.test(staffName) || staffName.startsWith("$")) return;
+
+        const workAmount = workIdx >= 0 ? parseMoney(cells[workIdx]) : 0;
+        const tipAmount = tipIdx >= 0 ? parseMoney(cells[tipIdx]) : 0;
+        const checkAmount = checkIdx >= 0 ? parseMoney(cells[checkIdx]) : 0;
+        const totalCash = cashIdx >= 0 ? parseMoney(cells[cashIdx]) : 0;
+        const totalPay = checkAmount + totalCash;
+
+        if (workAmount === 0 && tipAmount === 0 && checkAmount === 0 && totalCash === 0) return;
+
+        rows.push({
+          date: workDate,
+          staffName: staffName,
+          workAmount: workAmount,
+          tipAmount: tipAmount,
+          workPct: 60,
+          checkPct: 0,
+          cashPct: 0,
+          sharedWork: 0,
+          checkAmount: checkAmount,
+          cashFromWork: 0,
+          totalCash: totalCash,
+          totalPay: totalPay
+        });
+      });
+    });
+
+    return rows;
+  };
+
+  setTimeout(setupControls, 400);
+  setInterval(applyColumnOrder, 1500);
+})();
 
     </script>
 </body>
