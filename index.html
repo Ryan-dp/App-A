@@ -1601,7 +1601,15 @@
                 STAFF: "a_app_6staff_roster_v5",
                 PREFS: "a_app_6staff_prefs_v5",
                 DAY_PREFIX: "a_app_6staff_day_v5_",
-                COL_ORDER: "a_app_col_order_v6"
+                COL_ORDER: "a_app_col_order_v6",
+                AUTH: "a_app_shared_auth_v1"
+            };
+
+            var SHARED_LOGIN_CONFIG = {
+                shopCode: "TIEM-A",
+                passcode: "1234",
+                adminPin: "9999",
+                requireAdminPinForDelete: true
             };
 
             var I18N = {
@@ -1843,6 +1851,9 @@
             var clearArmedTimer = null;
             var clearArmed = false;
             var toastTimeout = null;
+            var isLoggedIn = false;
+            var activeShopCode = SHARED_LOGIN_CONFIG.shopCode;
+            var pendingActionCallback = null;
 
             function makeStaffId() {
                 return "stf_" + Date.now() + "_" + Math.floor(Math.random() * 10000);
@@ -2200,6 +2211,7 @@
                 renderEntryView();
                 renderPayoutView();
                 showToast(t("toastAddedStaff") + cleanName, false);
+                syncStateToCloud("add_staff", { date: currentDate });
                 return true;
             }
 
@@ -2213,7 +2225,7 @@
                 }
             };
 
-            window.removeStaffAt = function (idx) {
+            function executeRemoveStaffAt(idx) {
                 if (staffList.length <= 1) {
                     alert(t("alertMinOneStaff"));
                     return;
@@ -2222,7 +2234,6 @@
 
                 var removedStaff = staffList[idx];
 
-                // Snapshot all stored days so Undo restores both staff and their historical bills
                 var daySnapshots = {};
                 try {
                     for (var i = 0; i < localStorage.length; i++) {
@@ -2242,7 +2253,6 @@
 
                 staffList.splice(idx, 1);
 
-                // Remove the deleted staff index from all saved days in localStorage
                 try {
                     Object.keys(daySnapshots).forEach(function (k) {
                         var parsed = JSON.parse(daySnapshots[k]);
@@ -2264,6 +2274,13 @@
                 renderPayoutView();
                 renderHistoryView();
                 showToast(t("toastRemovedStaff") + removedStaff.name, true);
+                syncStateToCloud("remove_staff", { date: currentDate });
+            }
+
+            window.removeStaffAt = function (idx) {
+                guardDestructiveAction(function () {
+                    executeRemoveStaffAt(idx);
+                });
             };
 
             /* =================================================================
@@ -2273,12 +2290,14 @@
                 selectDate(addDaysISO(currentDate, offset));
                 renderEntryView();
                 renderPayoutView();
+                pullDayFromCloud(currentDate);
             };
 
             window.jumpToday = function () {
                 selectDate(getTodayISO());
                 renderEntryView();
                 renderPayoutView();
+                pullDayFromCloud(currentDate);
             };
 
             window.pickDay = function (iso) {
@@ -2286,6 +2305,7 @@
                     selectDate(iso);
                     renderEntryView();
                     renderPayoutView();
+                    pullDayFromCloud(currentDate);
                 }
             };
 
@@ -2295,6 +2315,7 @@
                 saveStaffAndPrefs();
                 renderEntryView();
                 renderPayoutView();
+                syncStateToCloud("rename_staff", { date: currentDate });
             };
 
             window.addBillEntry = function (staffIdx, type) {
@@ -2317,13 +2338,14 @@
                 inp.value = "";
                 renderEntryView();
                 renderPayoutView();
+                syncStateToCloud("add_bill", { date: currentDate });
                 var ref = document.getElementById(inputId);
                 if (ref) {
                     setTimeout(function () { ref.focus(); }, 10);
                 }
             };
 
-            window.removeBillEntry = function (staffIdx, type, billIdx) {
+            function executeRemoveBillEntry(staffIdx, type, billIdx) {
                 var arr = type === "work" ? dayData[staffIdx].work : dayData[staffIdx].tip;
                 if (!arr || billIdx < 0 || billIdx >= arr.length) return;
                 var removed = arr[billIdx];
@@ -2340,18 +2362,16 @@
                 renderEntryView();
                 renderPayoutView();
                 showToast(t("toastDeletedBill") + fmtUSD(removed), true);
+                syncStateToCloud("remove_bill", { date: currentDate });
+            }
+
+            window.removeBillEntry = function (staffIdx, type, billIdx) {
+                guardDestructiveAction(function () {
+                    executeRemoveBillEntry(staffIdx, type, billIdx);
+                });
             };
 
-            window.clearCurrentDay = function () {
-                var btn = document.getElementById("clear-day-btn");
-                if (!clearArmed) {
-                    clearArmed = true;
-                    btn.textContent = t("confirmClear");
-                    btn.classList.add("confirm-state");
-                    clearArmedTimer = setTimeout(resetClearButton, 3500);
-                    return;
-                }
-
+            function executeClearCurrentDay() {
                 resetClearButton();
                 undoRecord = {
                     kind: "day",
@@ -2364,6 +2384,22 @@
                 renderPayoutView();
                 renderHistoryView();
                 showToast(t("toastClearedDay") + formatShortDate(currentDate), true);
+                syncStateToCloud("clear_day", { date: currentDate });
+            }
+
+            window.clearCurrentDay = function () {
+                var btn = document.getElementById("clear-day-btn");
+                if (!clearArmed) {
+                    clearArmed = true;
+                    btn.textContent = t("confirmClear");
+                    btn.classList.add("confirm-state");
+                    clearArmedTimer = setTimeout(resetClearButton, 3500);
+                    return;
+                }
+
+                guardDestructiveAction(function () {
+                    executeClearCurrentDay();
+                });
             };
 
             window.undoAction = function () {
@@ -2378,9 +2414,11 @@
                     list.splice(Math.min(rec.billIdx, list.length), 0, rec.amount);
                     writeDayToStorage(rec.date, target);
                     if (rec.date === currentDate) dayData = target;
+                    syncStateToCloud("undo_bill", { date: rec.date });
                 } else if (rec.kind === "day") {
                     writeDayToStorage(rec.date, rec.snapshot);
                     if (rec.date === currentDate) dayData = rec.snapshot;
+                    syncStateToCloud("undo_day", { date: rec.date });
                 } else if (rec.kind === "staff_delete") {
                     staffList.splice(Math.min(rec.staffIdx, staffList.length), 0, rec.staffObj);
                     try {
@@ -2391,6 +2429,7 @@
                     dayData = readDayFromStorage(currentDate);
                     saveStaffAndPrefs();
                     applyLanguageUI();
+                    syncStateToCloud("undo_staff_delete", { date: currentDate });
                 }
 
                 renderEntryView();
@@ -2420,13 +2459,13 @@
 
                     var wChips = "";
                     for (var a = 0; a < wBills.length; a++) {
-                        wChips += '<button type="button" class="chip-del-btn num" onclick="removeBillEntry(' + i + ',\'work\',' + a + ')">' +
+                        wChips += '<button type="button" class="chip-del-btn num" onclick="removeBillEntry(' + i + ','work',' + a + ')">' +
                             escapeHTML(fmtBillChip(wBills[a])) + ' &times;</button>';
                     }
 
                     var tChips = "";
                     for (var b = 0; b < tBills.length; b++) {
-                        tChips += '<button type="button" class="chip-del-btn num" onclick="removeBillEntry(' + i + ',\'tip\',' + b + ')">' +
+                        tChips += '<button type="button" class="chip-del-btn num" onclick="removeBillEntry(' + i + ','tip',' + b + ')">' +
                             escapeHTML(fmtBillChip(tBills[b])) + ' &times;</button>';
                     }
 
@@ -2437,7 +2476,7 @@
                                     '<span class="staff-num">' + (i + 1) + '</span>' +
                                     '<input type="text" class="inline-name-input" value="' + escapeHTML(staffList[i].name) + '" ' +
                                         'onchange="updateInlineName(' + i + ', this.value)" ' +
-                                        'onkeydown="if(event.key===\'Enter\'){this.blur();}">' +
+                                        'onkeydown="if(event.key==='Enter'){this.blur();}">' +
                                 '</div>' +
                                 '<span class="staff-day-pill num">' + escapeHTML(t("personTotal")) + ': ' + escapeHTML(fmtUSD(personSum)) + '</span>' +
                             '</div>' +
@@ -2451,8 +2490,8 @@
                                     '<div class="entry-row">' +
                                         '<input type="number" inputmode="decimal" step="0.01" min="0" id="work-inp-' + i + '" ' +
                                             'class="num-input num" placeholder="0.00" ' +
-                                            'onkeydown="if(event.key===\'Enter\'){event.preventDefault();addBillEntry(' + i + ',\'work\');}">' +
-                                        '<button type="button" class="add-plus-btn" onclick="addBillEntry(' + i + ',\'work\')">+</button>' +
+                                            'onkeydown="if(event.key==='Enter'){event.preventDefault();addBillEntry(' + i + ','work');}">' +
+                                        '<button type="button" class="add-plus-btn" onclick="addBillEntry(' + i + ','work')">+</button>' +
                                     '</div>' +
                                     (wBills.length ? '<div class="chips-box">' + wChips + '</div>' : '') +
                                 '</div>' +
@@ -2465,8 +2504,8 @@
                                     '<div class="entry-row">' +
                                         '<input type="number" inputmode="decimal" step="0.01" min="0" id="tip-inp-' + i + '" ' +
                                             'class="num-input num" placeholder="0.00" ' +
-                                            'onkeydown="if(event.key===\'Enter\'){event.preventDefault();addBillEntry(' + i + ',\'tip\');}">' +
-                                        '<button type="button" class="add-plus-btn" onclick="addBillEntry(' + i + ',\'tip\')">+</button>' +
+                                            'onkeydown="if(event.key==='Enter'){event.preventDefault();addBillEntry(' + i + ','tip');}">' +
+                                        '<button type="button" class="add-plus-btn" onclick="addBillEntry(' + i + ','tip')">+</button>' +
                                     '</div>' +
                                     (tBills.length ? '<div class="chips-box">' + tChips + '</div>' : '') +
                                 '</div>' +
@@ -2655,7 +2694,6 @@
                 var calc = computePayoutRows();
                 var isSeparate = (prefs.tipMode === "separate");
 
-                // 1. Dynamic Header respecting colOrder
                 var theadHtml = '<tr><th>' + escapeHTML(t("colName")) + '</th>';
                 for (var c = 0; c < colOrder.length; c++) {
                     var meta = getColumnMeta(colOrder[c]);
@@ -2664,7 +2702,6 @@
                 theadHtml += '<th>' + escapeHTML(t("colTotal")) + '</th></tr>';
                 document.getElementById("payout-thead").innerHTML = theadHtml;
 
-                // 2. Dynamic Body
                 var bodyRows = "";
                 for (var i = 0; i < calc.rows.length; i++) {
                     var r = calc.rows[i];
@@ -2688,7 +2725,6 @@
                 }
                 document.getElementById("payout-tbody").innerHTML = bodyRows;
 
-                // 3. Dynamic Footer
                 var tfootHtml = '<tr><td>' + escapeHTML(t("totalRow")) + '</td>';
                 for (var c3 = 0; c3 < colOrder.length; c3++) {
                     var k3 = colOrder[c3];
@@ -2699,7 +2735,6 @@
                 tfootHtml += '<td style="color:#FBBF24;">' + escapeHTML(fmtUSD(calc.totals.payout)) + '</td></tr>';
                 document.getElementById("payout-tfoot").innerHTML = tfootHtml;
 
-                // 4. Render Manage Staff Chips & Column Order Chips
                 var staffChipsHtml = "";
                 for (var s = 0; s < staffList.length; s++) {
                     staffChipsHtml +=
@@ -2765,7 +2800,8 @@
                     " | " + t("colCash") + ": " + fmtUSD(calc.totals.cash) +
                     " | " + t("colTotal") + ": " + fmtUSD(calc.totals.payout)
                 );
-                copyPlainText(lines.join("\n"), t("toastCopiedTable"));
+                copyPlainText(lines.join("
+"), t("toastCopiedTable"));
             };
 
             window.printPayoutReport = function () {
@@ -2829,8 +2865,114 @@
             };
 
             /* =================================================================
-               GOOGLE SHEETS SYNC (USES COMPUTED PAYOUT DATA DIRECTLY)
+               GOOGLE SHEETS SYNC + SHARED ACCOUNT PUSH/PULL
             ================================================================= */
+            function buildSyncRowsForDate(iso, targetDayRows) {
+                var shaped = ensureDayShape(targetDayRows || readDayFromStorage(iso));
+                var rows = [];
+                for (var i = 0; i < staffList.length; i++) {
+                    var person = staffList[i];
+                    var workTotal = sumList(shaped[i].work);
+                    var tipTotal = sumList(shaped[i].tip);
+                    var commissionEarned = roundMoney(workTotal * (person.workPct / 100));
+                    var checkAmount = roundMoney(commissionEarned * (person.checkPct / 100));
+                    var cashFromWork = roundMoney(commissionEarned * (person.cashPct / 100));
+                    var cashTotal = (prefs.tipMode === "separate") ? cashFromWork : roundMoney(cashFromWork + tipTotal);
+                    var totalPayout = (prefs.tipMode === "separate")
+                        ? roundMoney(checkAmount + cashTotal + tipTotal)
+                        : roundMoney(checkAmount + cashTotal);
+
+                    if (workTotal === 0 && tipTotal === 0 && checkAmount === 0 && cashTotal === 0) continue;
+                    rows.push({
+                        date: iso,
+                        staffName: person.name,
+                        workAmount: workTotal,
+                        tipAmount: tipTotal,
+                        workPct: person.workPct,
+                        checkPct: person.checkPct,
+                        cashPct: person.cashPct,
+                        sharedWork: commissionEarned,
+                        checkAmount: checkAmount,
+                        cashFromWork: cashFromWork,
+                        totalCash: cashTotal,
+                        totalPay: totalPayout
+                    });
+                }
+                return rows;
+            }
+
+            function syncStateToCloud(reason, opts) {
+                if (!GOOGLE_SHEET_WEB_APP_URL) return;
+                var targetIso = (opts && opts.date) ? opts.date : currentDate;
+                var targetRows = (targetIso === currentDate) ? ensureDayShape(dayData) : readDayFromStorage(targetIso);
+                var payload = {
+                    action: "sync_state",
+                    shopCode: activeShopCode,
+                    reason: reason || "update",
+                    date: targetIso,
+                    updatedAt: Date.now(),
+                    staffList: staffList,
+                    dayData: targetRows,
+                    rows: buildSyncRowsForDate(targetIso, targetRows)
+                };
+
+                try {
+                    fetch(GOOGLE_SHEET_WEB_APP_URL, {
+                        method: "POST",
+                        mode: "no-cors",
+                        headers: { "Content-Type": "text/plain;charset=utf-8" },
+                        body: JSON.stringify(payload)
+                    }).catch(function () {});
+                } catch (e) {}
+            }
+
+            function pullDayFromCloud(iso) {
+                if (!GOOGLE_SHEET_WEB_APP_URL || !iso) return;
+                var sep = GOOGLE_SHEET_WEB_APP_URL.indexOf("?") === -1 ? "?" : "&";
+                var url = GOOGLE_SHEET_WEB_APP_URL + sep +
+                    "action=get_state&shopCode=" + encodeURIComponent(activeShopCode) +
+                    "&date=" + encodeURIComponent(iso) +
+                    "&t=" + Date.now();
+
+                fetch(url, { method: "GET" })
+                    .then(function (res) { return res.ok ? res.json() : null; })
+                    .then(function (data) {
+                        if (!data || !data.ok) return;
+                        var changed = false;
+
+                        if (Array.isArray(data.staffList) && data.staffList.length >= 1) {
+                            staffList = data.staffList.map(function (item, idx) {
+                                return {
+                                    id: (item && item.id) ? String(item.id) : ("stf_" + (idx + 1)),
+                                    name: (item && item.name && String(item.name).trim()) ? String(item.name).trim() : ("Nhân viên " + (idx + 1)),
+                                    workPct: clampPct(item && item.workPct !== undefined ? item.workPct : 60),
+                                    checkPct: clampPct(item && item.checkPct !== undefined ? item.checkPct : 70),
+                                    cashPct: clampPct(item && item.cashPct !== undefined ? item.cashPct : 30)
+                                };
+                            });
+                            saveStaffAndPrefs();
+                            changed = true;
+                        }
+
+                        if (Array.isArray(data.dayData)) {
+                            var remoteDay = ensureDayShape(data.dayData);
+                            writeDayToStorage(iso, remoteDay);
+                            if (iso === currentDate) {
+                                dayData = remoteDay;
+                            }
+                            changed = true;
+                        }
+
+                        if (changed) {
+                            applyLanguageUI();
+                            renderEntryView();
+                            renderPayoutView();
+                            renderHistoryView();
+                        }
+                    })
+                    .catch(function () {});
+            }
+
             window.handleSyncGoogleSheet = async function () {
                 var btn = document.getElementById("syncSheetBtn");
                 var calc = computePayoutRows();
@@ -2871,7 +3013,15 @@
                         method: "POST",
                         mode: "no-cors",
                         headers: { "Content-Type": "text/plain;charset=utf-8" },
-                        body: JSON.stringify({ rows: rows })
+                        body: JSON.stringify({
+                            action: "sync_state",
+                            shopCode: activeShopCode,
+                            date: workDate,
+                            updatedAt: Date.now(),
+                            staffList: staffList,
+                            dayData: ensureDayShape(dayData),
+                            rows: rows
+                        })
                     });
                     alert(t("alertSyncSuccess"));
                 } catch (err) {
@@ -2883,6 +3033,200 @@
                     }
                 }
             };
+
+            /* =================================================================
+               SHARED ACCOUNT LOGIN & DELETE/EDIT GUARD (CÁCH 1)
+            ================================================================= */
+            function isSharedAccountAuthenticated() {
+                try {
+                    var raw = sessionStorage.getItem(STORAGE.AUTH) || localStorage.getItem(STORAGE.AUTH);
+                    if (!raw) return false;
+                    var parsed = JSON.parse(raw);
+                    if (parsed && parsed.ok === true) {
+                        activeShopCode = parsed.shopCode || SHARED_LOGIN_CONFIG.shopCode;
+                        return true;
+                    }
+                } catch (e) {}
+                return false;
+            }
+
+            function markSharedAccountAuthenticated(shopVal, rememberDevice) {
+                activeShopCode = (shopVal || SHARED_LOGIN_CONFIG.shopCode).trim();
+                var payload = JSON.stringify({ ok: true, shopCode: activeShopCode, at: Date.now() });
+                try {
+                    sessionStorage.setItem(STORAGE.AUTH, payload);
+                    if (rememberDevice) {
+                        localStorage.setItem(STORAGE.AUTH, payload);
+                    }
+                } catch (e) {}
+            }
+
+            function showLoginModal() {
+                var modal = document.getElementById("shared-login-modal");
+                var shopInp = document.getElementById("login-shop-input");
+                var passInp = document.getElementById("login-pass-input");
+                var errEl = document.getElementById("login-err-msg");
+                if (!modal) return;
+                if (shopInp && !shopInp.value) shopInp.value = activeShopCode;
+                if (passInp) passInp.value = "";
+                if (errEl) errEl.classList.add("hidden");
+                modal.classList.remove("hidden");
+                setTimeout(function () {
+                    if (passInp) passInp.focus();
+                }, 20);
+            }
+
+            window.submitSharedLogin = function (ev) {
+                if (ev) ev.preventDefault();
+                var shopInp = document.getElementById("login-shop-input");
+                var passInp = document.getElementById("login-pass-input");
+                var remBox = document.getElementById("login-remember-check");
+                var errEl = document.getElementById("login-err-msg");
+
+                var enteredShop = (shopInp ? shopInp.value : "").trim();
+                var enteredPass = (passInp ? passInp.value : "").trim();
+
+                if (enteredShop === SHARED_LOGIN_CONFIG.shopCode && enteredPass === SHARED_LOGIN_CONFIG.passcode) {
+                    markSharedAccountAuthenticated(enteredShop, remBox ? remBox.checked : true);
+                    if (errEl) errEl.classList.add("hidden");
+                    document.getElementById("shared-login-modal").classList.add("hidden");
+                    pullDayFromCloud(currentDate);
+                    renderEntryView();
+                    renderPayoutView();
+                    showToast(prefs.lang === "en" ? ("Signed in: " + activeShopCode) : ("Đã đăng nhập: " + activeShopCode), false);
+                } else if (errEl) {
+                    errEl.classList.remove("hidden");
+                }
+            };
+
+            window.logoutSharedAccount = function () {
+                isLoggedIn = false;
+                try {
+                    sessionStorage.removeItem(STORAGE.AUTH);
+                    localStorage.removeItem(STORAGE.AUTH);
+                } catch (e) {}
+                showLoginModal();
+            };
+
+            function guardDestructiveAction(callback) {
+                if (!SHARED_LOGIN_CONFIG.requireAdminPinForDelete || pinSessionUnlocked || !SHARED_LOGIN_CONFIG.adminPin) {
+                    callback();
+                    return;
+                }
+                pendingActionCallback = callback;
+                var modal = document.getElementById("delete-pin-modal");
+                var inp = document.getElementById("delete-pin-input");
+                var err = document.getElementById("delete-pin-err");
+                if (!modal || !inp) {
+                    callback();
+                    return;
+                }
+                inp.value = "";
+                if (err) err.classList.add("hidden");
+                modal.classList.remove("hidden");
+                setTimeout(function () { inp.focus(); }, 20);
+            }
+
+            window.closeDeletePinModal = function () {
+                pendingActionCallback = null;
+                var modal = document.getElementById("delete-pin-modal");
+                if (modal) modal.classList.add("hidden");
+            };
+
+            window.confirmDeletePin = function () {
+                var inp = document.getElementById("delete-pin-input");
+                var err = document.getElementById("delete-pin-err");
+                var code = inp ? inp.value.trim() : "";
+                if (code === SHARED_LOGIN_CONFIG.adminPin) {
+                    pinSessionUnlocked = true;
+                    var cb = pendingActionCallback;
+                    pendingActionCallback = null;
+                    if (err) err.classList.add("hidden");
+                    document.getElementById("delete-pin-modal").classList.add("hidden");
+                    if (typeof cb === "function") cb();
+                } else if (err) {
+                    err.classList.remove("hidden");
+                }
+            };
+
+            function injectSharedAccountUI() {
+                var topActions = document.querySelector(".top-actions");
+                if (topActions && !document.getElementById("hdr-logout-btn")) {
+                    var logoutBtn = document.createElement("button");
+                    logoutBtn.type = "button";
+                    logoutBtn.id = "hdr-logout-btn";
+                    logoutBtn.className = "hdr-btn";
+                    logoutBtn.textContent = "Thoát";
+                    logoutBtn.title = "Đăng xuất / Đổi tài khoản chung";
+                    logoutBtn.onclick = window.logoutSharedAccount;
+                    topActions.appendChild(logoutBtn);
+                }
+
+                var customPanel = document.querySelector(".custom-panel");
+                if (customPanel && !document.getElementById("shared-acct-info-box")) {
+                    var infoBox = document.createElement("div");
+                    infoBox.id = "shared-acct-info-box";
+                    infoBox.style.cssText = "padding:10px 12px;border-radius:12px;background:var(--bg-canvas);border:1px solid var(--border-hairline);display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;";
+                    infoBox.innerHTML =
+                        '<div><strong>Tài khoản chung:</strong> <span id="active-shop-badge">' + escapeHTML(activeShopCode) + '</span> • <span style="color:var(--text-secondary);">Xóa bill/ngày/NV: PIN ' + escapeHTML(SHARED_LOGIN_CONFIG.adminPin) + '</span></div>' +
+                        '<button type="button" class="mini-btn secondary-btn" style="min-height:32px;padding:0 9px;" onclick="pullDayFromCloud(currentDate);showToast('Đã tải dữ liệu mới',false);">Tải lại</button>';
+                    customPanel.appendChild(infoBox);
+                }
+
+                if (!document.getElementById("shared-login-modal")) {
+                    var loginModal = document.createElement("div");
+                    loginModal.id = "shared-login-modal";
+                    loginModal.className = "modal-overlay no-print hidden";
+                    loginModal.innerHTML =
+                        '<div class="modal-sheet">' +
+                            '<div class="modal-top">' +
+                                '<h3 class="modal-heading">Đăng Nhập Tài Khoản Chung</h3>' +
+                            '</div>' +
+                            '<form class="modal-content" onsubmit="submitSharedLogin(event)">' +
+                                '<p class="panel-desc" style="margin:0;">Nhập mã tài khoản chung và mật khẩu để xem và cộng tiền trên thiết bị này.</p>' +
+                                '<div>' +
+                                    '<label class="input-caption" for="login-shop-input">Mã tài khoản / tiệm</label>' +
+                                    '<input type="text" id="login-shop-input" class="ctrl-input" value="' + escapeHTML(SHARED_LOGIN_CONFIG.shopCode) + '" required>' +
+                                '</div>' +
+                                '<div>' +
+                                    '<label class="input-caption" for="login-pass-input">Mật khẩu chung</label>' +
+                                    '<input type="password" id="login-pass-input" class="ctrl-input" placeholder="••••" required>' +
+                                '</div>' +
+                                '<label class="pref-toggle">' +
+                                    '<span>Ghi nhớ trên máy này</span>' +
+                                    '<input type="checkbox" id="login-remember-check" checked style="width:18px;height:18px;">' +
+                                '</label>' +
+                                '<p id="login-err-msg" class="hidden" style="margin:0;font-size:12px;font-weight:800;color:var(--danger-text);">Sai mã tài khoản hoặc mật khẩu chung.</p>' +
+                                '<button type="submit" class="primary-btn">Đăng Nhập</button>' +
+                            '</form>' +
+                        '</div>';
+                    document.body.appendChild(loginModal);
+                }
+
+                if (!document.getElementById("delete-pin-modal")) {
+                    var delModal = document.createElement("div");
+                    delModal.id = "delete-pin-modal";
+                    delModal.className = "modal-overlay no-print hidden";
+                    delModal.onclick = function (e) { if (e.target === this) closeDeletePinModal(); };
+                    delModal.innerHTML =
+                        '<div class="modal-sheet">' +
+                            '<div class="modal-top">' +
+                                '<h3 class="modal-heading">Xác Nhận Mã PIN Xóa / Sửa</h3>' +
+                                '<button type="button" class="modal-x" onclick="closeDeletePinModal()" aria-label="Đóng">&times;</button>' +
+                            '</div>' +
+                            '<div class="modal-content">' +
+                                '<p class="panel-desc" style="margin:0;">Nhập mã PIN quản lý để thực hiện thao tác xóa/chỉnh sửa nhạy cảm.</p>' +
+                                '<input type="password" id="delete-pin-input" inputmode="numeric" maxlength="8" class="ctrl-input" placeholder="PIN..." onkeydown="if(event.key==='Enter'){event.preventDefault();confirmDeletePin();}">' +
+                                '<p id="delete-pin-err" class="hidden" style="margin:0;font-size:12px;font-weight:800;color:var(--danger-text);">Mã PIN chưa đúng.</p>' +
+                                '<div class="btn-row-2">' +
+                                    '<button type="button" class="secondary-btn" onclick="closeDeletePinModal()">Hủy</button>' +
+                                    '<button type="button" class="primary-btn" onclick="confirmDeletePin()">Xác Nhận</button>' +
+                                '</div>' +
+                            '</div>' +
+                        '</div>';
+                    document.body.appendChild(delModal);
+                }
+            }
 
             /* =================================================================
                "LỊCH SỬ" VIEW
@@ -2930,9 +3274,9 @@
                             '</div>' +
                             '<div class="history-sub-line num">' + escapeHTML(t("colWork")) + ': ' + escapeHTML(fmtUSD(item.work)) + ' • ' + escapeHTML(t("colTip")) + ': ' + escapeHTML(fmtUSD(item.tip)) + '</div>' +
                             '<div class="history-actions">' +
-                                '<button type="button" class="primary-btn mini-btn" onclick="loadHistoryDay(\'' + item.iso + '\')">' + escapeHTML(t("openDay")) + '</button>' +
-                                '<button type="button" class="secondary-btn mini-btn" onclick="copyHistoryDay(\'' + item.iso + '\')">' + escapeHTML(t("copyBtn")) + '</button>' +
-                                '<button type="button" class="secondary-btn mini-btn" style="color:var(--danger-text);border-color:var(--danger-border);" onclick="deleteHistoryDay(\'' + item.iso + '\')">' + escapeHTML(t("deleteBtn")) + '</button>' +
+                                '<button type="button" class="primary-btn mini-btn" onclick="loadHistoryDay('' + item.iso + '')">' + escapeHTML(t("openDay")) + '</button>' +
+                                '<button type="button" class="secondary-btn mini-btn" onclick="copyHistoryDay('' + item.iso + '')">' + escapeHTML(t("copyBtn")) + '</button>' +
+                                '<button type="button" class="secondary-btn mini-btn" style="color:var(--danger-text);border-color:var(--danger-border);" onclick="deleteHistoryDay('' + item.iso + '')">' + escapeHTML(t("deleteBtn")) + '</button>' +
                             '</div>' +
                         '</div>';
                 }
@@ -2944,6 +3288,7 @@
                 renderEntryView();
                 renderPayoutView();
                 switchTab("entry");
+                pullDayFromCloud(currentDate);
             };
 
             window.copyHistoryDay = function (iso) {
@@ -2958,10 +3303,11 @@
                     lines.push(staffList[i].name + ": " + t("colWork") + " " + fmtUSD(w) + " | " + t("colTip") + " " + fmtUSD(tp));
                 }
                 lines.push(t("sumWork") + ": " + fmtUSD(tw) + " | " + t("sumTip") + ": " + fmtUSD(tt) + " | " + t("sumGrand") + ": " + fmtUSD(roundMoney(tw + tt)));
-                copyPlainText(lines.join("\n"), t("toastCopiedDay") + formatShortDate(iso));
+                copyPlainText(lines.join("
+"), t("toastCopiedDay") + formatShortDate(iso));
             };
 
-            window.deleteHistoryDay = function (iso) {
+            function executeDeleteHistoryDay(iso) {
                 try {
                     localStorage.removeItem(STORAGE.DAY_PREFIX + iso);
                 } catch (e) {}
@@ -2972,6 +3318,13 @@
                 renderPayoutView();
                 renderHistoryView();
                 showToast(t("toastDeletedDay") + formatShortDate(iso), false);
+                syncStateToCloud("delete_history_day", { date: iso });
+            }
+
+            window.deleteHistoryDay = function (iso) {
+                guardDestructiveAction(function () {
+                    executeDeleteHistoryDay(iso);
+                });
             };
 
             /* =================================================================
@@ -3044,8 +3397,10 @@
             };
 
             window.deleteStaffFromModal = function (idx) {
-                removeStaffAt(idx);
-                openNamesModal();
+                guardDestructiveAction(function () {
+                    executeRemoveStaffAt(idx);
+                    openNamesModal();
+                });
             };
 
             window.closeNamesModal = function () {
@@ -3066,6 +3421,7 @@
                 renderEntryView();
                 renderPayoutView();
                 showToast(t("toastSavedStaff"), false);
+                syncStateToCloud("save_names", { date: currentDate });
             };
 
             /* =================================================================
@@ -3129,15 +3485,15 @@
                             '<div class="three-pct-grid">' +
                                 '<div class="pct-field-box">' +
                                     '<label for="work-pct-' + i + '">' + escapeHTML(t("pctWork")) + '</label>' +
-                                    '<input type="' + inputType + '" min="0" max="100" step="1" id="work-pct-' + i + '" class="pct-num-input num" value="' + person.workPct + '" onchange="updateStaffPct(' + i + ',\'workPct\',this.value)">' +
+                                    '<input type="' + inputType + '" min="0" max="100" step="1" id="work-pct-' + i + '" class="pct-num-input num" value="' + person.workPct + '" onchange="updateStaffPct(' + i + ','workPct',this.value)">' +
                                 '</div>' +
                                 '<div class="pct-field-box">' +
                                     '<label for="check-pct-' + i + '">' + escapeHTML(t("pctCheck")) + '</label>' +
-                                    '<input type="' + inputType + '" min="0" max="100" step="1" id="check-pct-' + i + '" class="pct-num-input num" value="' + person.checkPct + '" onchange="updateStaffPct(' + i + ',\'checkPct\',this.value)">' +
+                                    '<input type="' + inputType + '" min="0" max="100" step="1" id="check-pct-' + i + '" class="pct-num-input num" value="' + person.checkPct + '" onchange="updateStaffPct(' + i + ','checkPct',this.value)">' +
                                 '</div>' +
                                 '<div class="pct-field-box">' +
                                     '<label for="cash-pct-' + i + '">' + escapeHTML(t("pctCash")) + '</label>' +
-                                    '<input type="' + inputType + '" min="0" max="100" step="1" id="cash-pct-' + i + '" class="pct-num-input num" value="' + person.cashPct + '" onchange="updateStaffPct(' + i + ',\'cashPct\',this.value)">' +
+                                    '<input type="' + inputType + '" min="0" max="100" step="1" id="cash-pct-' + i + '" class="pct-num-input num" value="' + person.cashPct + '" onchange="updateStaffPct(' + i + ','cashPct',this.value)">' +
                                 '</div>' +
                             '</div>' +
                         '</div>';
@@ -3156,6 +3512,7 @@
                 staffList[idx][field] = clampPct(val);
                 saveStaffAndPrefs();
                 renderPayoutView();
+                syncStateToCloud("update_pct", { date: currentDate });
             };
 
             window.autoBalanceCashPct = function (idx) {
@@ -3164,6 +3521,7 @@
                 saveStaffAndPrefs();
                 renderPercentEditor();
                 renderPayoutView();
+                syncStateToCloud("balance_pct", { date: currentDate });
             };
 
             window.saveNewPin = function () {
@@ -3207,7 +3565,15 @@
             document.getElementById("to-date-input").value = rangeEnd;
             selectDate(today);
             applyLanguageUI();
+            injectSharedAccountUI();
             switchTab("entry");
+
+            isLoggedIn = isSharedAccountAuthenticated();
+            if (!isLoggedIn) {
+                showLoginModal();
+            } else {
+                pullDayFromCloud(currentDate);
+            }
         })();
     </script>
 </body>
