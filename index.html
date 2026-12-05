@@ -14,6 +14,9 @@
     <!-- Self-contained inline SVG Apple Touch Icon -->
     <link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 180 180'%3E%3Crect width='180' height='180' rx='42' fill='%2318181B'/%3E%3Ctext x='90' y='118' font-family='-apple-system,Georgia,sans-serif' font-size='88' font-weight='800' fill='%23F59E0B' text-anchor='middle'%3EA%3C/text%3E%3C/svg%3E">
 
+    <!-- Google Identity Services -->
+    <script src="https://accounts.google.com/gsi/client" async defer></script>
+
     <style>
         /* =====================================================================
            1. DESIGN SYSTEM & TOKENS (MOBILE-FIRST iOS PWA)
@@ -114,7 +117,7 @@
         }
 
         /* =====================================================================
-           2. TOP HEADER BAR
+           2. TOP HEADER BAR & GOOGLE AUTH BAR
         ===================================================================== */
         .top-bar {
             position: sticky;
@@ -245,6 +248,55 @@
         .pct-secret-btn:hover {
             color: var(--text-primary);
             background: var(--bg-muted-hover);
+        }
+
+        .google-account-bar {
+            max-width: 780px;
+            margin: 0 auto;
+            padding: 6px 14px 9px;
+            border-top: 1px dashed var(--border-hairline);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+
+        .google-status-text {
+            font-size: 11px;
+            font-weight: 700;
+            color: var(--text-secondary);
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .google-controls {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            flex-wrap: wrap;
+        }
+
+        .google-sign-btn {
+            min-height: 32px;
+            padding: 0 10px;
+            border-radius: 9px;
+            border: 1px solid var(--border-strong);
+            background: var(--bg-surface);
+            color: var(--text-primary);
+            font-size: 11px;
+            font-weight: 800;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+        }
+
+        .google-sign-btn.signed-in {
+            background: var(--work-bg);
+            border-color: var(--work-border);
+            color: var(--work-text);
         }
 
         /* =====================================================================
@@ -1288,7 +1340,7 @@
     </div>
 
     <!-- ===================================================================== -->
-    <!-- TOP HEADER                                                            -->
+    <!-- TOP HEADER & GOOGLE AUTH BAR                                          -->
     <!-- ===================================================================== -->
     <header class="top-bar no-print">
         <div class="top-bar-inner">
@@ -1312,6 +1364,19 @@
                 </button>
                 <button type="button" id="hdr-home-btn" class="hdr-btn" onclick="openHomeGuide()">
                     Màn hình chính
+                </button>
+            </div>
+        </div>
+
+        <div class="google-account-bar">
+            <span id="google-status-text" class="google-status-text">Chưa đăng nhập Google • Chỉ lưu trên máy này</span>
+            <div class="google-controls">
+                <div id="gsi-button-container"></div>
+                <button type="button" id="btn-google-pull" class="google-sign-btn hidden" onclick="pullFromGoogleSheet(true)">
+                    Tải dữ liệu Sheet
+                </button>
+                <button type="button" id="btn-google-logout" class="google-sign-btn hidden" onclick="signOutGoogle()">
+                    Đăng xuất
                 </button>
             </div>
         </div>
@@ -1596,12 +1661,15 @@
             "use strict";
 
             var GOOGLE_SHEET_WEB_APP_URL = "https://script.google.com/macros/s/AKfycbzuGPALdrLEZJcYAdOkN_noe0m9arrOZNBbr6Ks6YYEVzc8hlQYFllSsCR0_MNc6b5bfQ/exec";
+            var GOOGLE_CLIENT_ID = "YOUR_GOOGLE_CLIENT_ID.apps.googleusercontent.com";
+            var DEFAULT_SHOP_CODE = "TIEM-A";
 
             var STORAGE = {
                 STAFF: "a_app_6staff_roster_v5",
                 PREFS: "a_app_6staff_prefs_v5",
                 DAY_PREFIX: "a_app_6staff_day_v5_",
-                COL_ORDER: "a_app_col_order_v6"
+                COL_ORDER: "a_app_col_order_v6",
+                GOOGLE_USER: "a_app_google_user_v1"
             };
 
             var I18N = {
@@ -1610,6 +1678,10 @@
                     staffCountSub: "{n} nhân viên • Tự lưu máy",
                     hdrStaff: "Nhân viên",
                     hdrHome: "Màn hình chính",
+                    googleSignedOut: "Chưa đăng nhập Google • Chỉ lưu trên máy này",
+                    googleSignedIn: "Đã đăng nhập: {email}",
+                    pullSheetBtn: "Tải dữ liệu Sheet",
+                    logoutBtn: "Đăng xuất",
                     prevDay: "‹ Hôm qua",
                     today: "Hôm nay",
                     tapPickDate: "Chạm để chọn ngày",
@@ -1698,6 +1770,8 @@
                     toastRemovedStaff: "Đã xóa nhân viên: ",
                     toastSavedPin: "Đã lưu mã PIN.",
                     toastDisabledPin: "Đã gỡ mã PIN.",
+                    toastPulledSheet: "Đã tải dữ liệu mới nhất từ Google Sheet.",
+                    toastNoRemoteData: "Chưa có dữ liệu trên Sheet cho ngày này.",
                     alertMinOneStaff: "Cần giữ lại ít nhất 1 nhân viên.",
                     alertNoSyncData: "Chưa có dữ liệu tiền của nhân viên để gửi lên Sheet.",
                     alertSyncSuccess: "Đã gửi dữ liệu lên Google Sheets!",
@@ -1711,6 +1785,10 @@
                     staffCountSub: "{n} staff • Auto-saved",
                     hdrStaff: "Staff",
                     hdrHome: "Home Screen",
+                    googleSignedOut: "Not signed in with Google • Local device only",
+                    googleSignedIn: "Signed in: {email}",
+                    pullSheetBtn: "Pull Sheet Data",
+                    logoutBtn: "Sign Out",
                     prevDay: "‹ Prev Day",
                     today: "Today",
                     tapPickDate: "Tap to select date",
@@ -1799,6 +1877,8 @@
                     toastRemovedStaff: "Removed staff: ",
                     toastSavedPin: "PIN saved.",
                     toastDisabledPin: "PIN removed.",
+                    toastPulledSheet: "Loaded latest data from Google Sheet.",
+                    toastNoRemoteData: "No remote Sheet data found for this date.",
                     alertMinOneStaff: "At least 1 staff member is required.",
                     alertNoSyncData: "No staff amounts found to sync to Google Sheets.",
                     alertSyncSuccess: "Successfully synced data to Google Sheets!",
@@ -1831,6 +1911,7 @@
             };
 
             var colOrder = ["work", "tip", "check", "cash"];
+            var googleUser = null; // { email, name, sub }
 
             var activeTab = "entry";
             var currentDate = "";
@@ -1981,9 +2062,166 @@
             }
 
             /* =================================================================
+               GOOGLE IDENTITY & CLOUD SYNC
+            ================================================================= */
+            function decodeJwtPayload(token) {
+                try {
+                    var parts = String(token || "").split(".");
+                    if (parts.length < 2) return null;
+                    var base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+                    var padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
+                    var jsonStr = decodeURIComponent(atob(padded).split("").map(function (c) {
+                        return "%" + ("00" + c.charCodeAt(0).toString(16)).slice(-2);
+                    }).join(""));
+                    return JSON.parse(jsonStr);
+                } catch (e) {
+                    return null;
+                }
+            }
+
+            function handleGoogleCredentialResponse(response) {
+                var payload = decodeJwtPayload(response && response.credential);
+                if (!payload || !payload.email) return;
+
+                googleUser = {
+                    email: String(payload.email).toLowerCase(),
+                    name: String(payload.name || payload.email),
+                    sub: String(payload.sub || "")
+                };
+
+                try {
+                    localStorage.setItem(STORAGE.GOOGLE_USER, JSON.stringify(googleUser));
+                } catch (e) {}
+
+                updateGoogleAuthUI();
+                pullFromGoogleSheet(false);
+            }
+
+            window.signOutGoogle = function () {
+                googleUser = null;
+                try {
+                    localStorage.removeItem(STORAGE.GOOGLE_USER);
+                } catch (e) {}
+                if (window.google && window.google.accounts && window.google.accounts.id) {
+                    window.google.accounts.id.disableAutoSelect();
+                }
+                updateGoogleAuthUI();
+            };
+
+            function updateGoogleAuthUI() {
+                var statusEl = document.getElementById("google-status-text");
+                var pullBtn = document.getElementById("btn-google-pull");
+                var logoutBtn = document.getElementById("btn-google-logout");
+                var gsiBtnBox = document.getElementById("gsi-button-container");
+
+                if (googleUser && googleUser.email) {
+                    statusEl.textContent = t("googleSignedIn").replace("{email}", googleUser.email);
+                    pullBtn.textContent = t("pullSheetBtn");
+                    logoutBtn.textContent = t("logoutBtn");
+                    pullBtn.classList.remove("hidden");
+                    logoutBtn.classList.remove("hidden");
+                    gsiBtnBox.classList.add("hidden");
+                } else {
+                    statusEl.textContent = t("googleSignedOut");
+                    pullBtn.classList.add("hidden");
+                    logoutBtn.classList.add("hidden");
+                    gsiBtnBox.classList.remove("hidden");
+                }
+            }
+
+            function initGoogleSignIn() {
+                if (!window.google || !window.google.accounts || !window.google.accounts.id) {
+                    setTimeout(initGoogleSignIn, 250);
+                    return;
+                }
+                if (!GOOGLE_CLIENT_ID || GOOGLE_CLIENT_ID.indexOf("YOUR_GOOGLE_CLIENT_ID") === 0) {
+                    return;
+                }
+                window.google.accounts.id.initialize({
+                    client_id: GOOGLE_CLIENT_ID,
+                    callback: handleGoogleCredentialResponse,
+                    auto_select: false
+                });
+                var container = document.getElementById("gsi-button-container");
+                if (container && container.children.length === 0) {
+                    window.google.accounts.id.renderButton(container, {
+                        theme: "outline",
+                        size: "medium",
+                        text: "signin_with",
+                        shape: "pill"
+                    });
+                }
+            }
+
+            window.pullFromGoogleSheet = async function (notifyWhenEmpty) {
+                if (!googleUser || !googleUser.email) return;
+
+                var url = GOOGLE_SHEET_WEB_APP_URL +
+                    "?userEmail=" + encodeURIComponent(googleUser.email) +
+                    "&shopCode=" + encodeURIComponent(DEFAULT_SHOP_CODE) +
+                    "&date=" + encodeURIComponent(currentDate);
+
+                try {
+                    var res = await fetch(url, { method: "GET" });
+                    if (!res.ok) return;
+                    var data = await res.json();
+                    if (!data || !data.ok) return;
+
+                    var updated = false;
+                    if (Array.isArray(data.staffList) && data.staffList.length >= 1) {
+                        staffList = data.staffList.map(function (item, i) {
+                            return {
+                                id: (item && item.id) ? String(item.id) : ("stf_" + (i + 1)),
+                                name: (item && item.name && String(item.name).trim()) ? String(item.name).trim() : (t("defaultStaffPrefix") + (i + 1)),
+                                workPct: clampPct(item && item.workPct !== undefined ? item.workPct : 60),
+                                checkPct: clampPct(item && item.checkPct !== undefined ? item.checkPct : 70),
+                                cashPct: clampPct(item && item.cashPct !== undefined ? item.cashPct : 30)
+                            };
+                        });
+                        saveStaffAndPrefs();
+                        updated = true;
+                    }
+
+                    if (Array.isArray(data.dayData)) {
+                        dayData = ensureDayShape(data.dayData);
+                        writeDayToStorage(currentDate, dayData);
+                        updated = true;
+                    }
+
+                    if (updated) {
+                        applyLanguageUI();
+                        renderEntryView();
+                        renderPayoutView();
+                        renderHistoryView();
+                        showToast(t("toastPulledSheet"), false);
+                    } else if (notifyWhenEmpty) {
+                        showToast(t("toastNoRemoteData"), false);
+                    }
+                } catch (e) {
+                    if (notifyWhenEmpty) {
+                        alert(t("alertSyncError") + e.message);
+                    }
+                }
+            };
+
+            /* =================================================================
                STORAGE HELPERS
             ================================================================= */
             function loadAllSaved() {
+                try {
+                    var gRaw = localStorage.getItem(STORAGE.GOOGLE_USER);
+                    if (gRaw) {
+                        var gParsed = JSON.parse(gRaw);
+                        if (gParsed && gParsed.email) {
+                            googleUser = {
+                                email: String(gParsed.email).toLowerCase(),
+                                name: String(gParsed.name || gParsed.email),
+                                sub: String(gParsed.sub || "")
+                            };
+                        }
+                    }
+                } catch (e) {}
+
                 try {
                     var sRaw = localStorage.getItem(STORAGE.STAFF);
                     if (sRaw) {
@@ -2078,6 +2316,9 @@
                 document.getElementById("date-input-picker").value = iso;
                 document.getElementById("date-display-text").textContent = formatLongDate(iso);
                 document.getElementById("payout-day-label").textContent = formatLongDate(iso);
+                if (googleUser && googleUser.email) {
+                    pullFromGoogleSheet(false);
+                }
             }
 
             /* =================================================================
@@ -2109,6 +2350,7 @@
                     t("staffCountSub").replace("{n}", String(staffList.length));
                 document.getElementById("hdr-names-btn").textContent = t("hdrStaff");
                 document.getElementById("hdr-home-btn").textContent = t("hdrHome");
+                updateGoogleAuthUI();
 
                 document.getElementById("btn-prev-day").textContent = t("prevDay");
                 document.getElementById("btn-today").textContent = t("today");
@@ -2222,7 +2464,6 @@
 
                 var removedStaff = staffList[idx];
 
-                // Snapshot all stored days so Undo restores both staff and their historical bills
                 var daySnapshots = {};
                 try {
                     for (var i = 0; i < localStorage.length; i++) {
@@ -2242,7 +2483,6 @@
 
                 staffList.splice(idx, 1);
 
-                // Remove the deleted staff index from all saved days in localStorage
                 try {
                     Object.keys(daySnapshots).forEach(function (k) {
                         var parsed = JSON.parse(daySnapshots[k]);
@@ -2655,7 +2895,6 @@
                 var calc = computePayoutRows();
                 var isSeparate = (prefs.tipMode === "separate");
 
-                // 1. Dynamic Header respecting colOrder
                 var theadHtml = '<tr><th>' + escapeHTML(t("colName")) + '</th>';
                 for (var c = 0; c < colOrder.length; c++) {
                     var meta = getColumnMeta(colOrder[c]);
@@ -2664,7 +2903,6 @@
                 theadHtml += '<th>' + escapeHTML(t("colTotal")) + '</th></tr>';
                 document.getElementById("payout-thead").innerHTML = theadHtml;
 
-                // 2. Dynamic Body
                 var bodyRows = "";
                 for (var i = 0; i < calc.rows.length; i++) {
                     var r = calc.rows[i];
@@ -2688,7 +2926,6 @@
                 }
                 document.getElementById("payout-tbody").innerHTML = bodyRows;
 
-                // 3. Dynamic Footer
                 var tfootHtml = '<tr><td>' + escapeHTML(t("totalRow")) + '</td>';
                 for (var c3 = 0; c3 < colOrder.length; c3++) {
                     var k3 = colOrder[c3];
@@ -2699,7 +2936,6 @@
                 tfootHtml += '<td style="color:#FBBF24;">' + escapeHTML(fmtUSD(calc.totals.payout)) + '</td></tr>';
                 document.getElementById("payout-tfoot").innerHTML = tfootHtml;
 
-                // 4. Render Manage Staff Chips & Column Order Chips
                 var staffChipsHtml = "";
                 for (var s = 0; s < staffList.length; s++) {
                     staffChipsHtml +=
@@ -2829,7 +3065,7 @@
             };
 
             /* =================================================================
-               GOOGLE SHEETS SYNC (USES COMPUTED PAYOUT DATA DIRECTLY)
+               GOOGLE SHEETS SYNC (USES COMPUTED PAYOUT + FULL STATE BY GOOGLE USER)
             ================================================================= */
             window.handleSyncGoogleSheet = async function () {
                 var btn = document.getElementById("syncSheetBtn");
@@ -2866,12 +3102,23 @@
                     btn.textContent = t("syncingSheet");
                 }
 
+                var payload = {
+                    userEmail: googleUser ? googleUser.email : "",
+                    googleSub: googleUser ? googleUser.sub : "",
+                    shopCode: DEFAULT_SHOP_CODE,
+                    date: workDate,
+                    updatedAt: Date.now(),
+                    staffList: staffList,
+                    dayData: ensureDayShape(dayData),
+                    rows: rows
+                };
+
                 try {
                     await fetch(GOOGLE_SHEET_WEB_APP_URL, {
                         method: "POST",
                         mode: "no-cors",
                         headers: { "Content-Type": "text/plain;charset=utf-8" },
-                        body: JSON.stringify({ rows: rows })
+                        body: JSON.stringify(payload)
                     });
                     alert(t("alertSyncSuccess"));
                 } catch (err) {
@@ -3208,6 +3455,7 @@
             selectDate(today);
             applyLanguageUI();
             switchTab("entry");
+            initGoogleSignIn();
         })();
     </script>
 </body>
