@@ -2537,7 +2537,7 @@
                 renderPayoutView();
             };
 
-            window.addBillEntry = function (staffIdx, type) {
+                        window.addBillEntry = function (staffIdx, type) {
                 var inputId = (type === "work" ? "work-inp-" : "tip-inp-") + staffIdx;
                 var inp = document.getElementById(inputId);
                 if (!inp) return;
@@ -2554,6 +2554,7 @@
                     dayData[staffIdx].tip.push(amount);
                 }
                 writeDayToStorage(currentDate, dayData);
+                pushDayStateToSheet(currentDate, false);
                 inp.value = "";
                 renderEntryView();
                 renderPayoutView();
@@ -2577,6 +2578,7 @@
                 };
                 arr.splice(billIdx, 1);
                 writeDayToStorage(currentDate, dayData);
+                pushDayStateToSheet(currentDate, false);
                 renderEntryView();
                 renderPayoutView();
                 showToast(t("toastDeletedBill") + fmtUSD(removed), true);
@@ -2600,6 +2602,7 @@
                 };
                 dayData = createEmptyDay();
                 writeDayToStorage(currentDate, dayData);
+                pushDayStateToSheet(currentDate, true);
                 renderEntryView();
                 renderPayoutView();
                 renderHistoryView();
@@ -2618,9 +2621,11 @@
                     list.splice(Math.min(rec.billIdx, list.length), 0, rec.amount);
                     writeDayToStorage(rec.date, target);
                     if (rec.date === currentDate) dayData = target;
+                    pushDayStateToSheet(rec.date, false);
                 } else if (rec.kind === "day") {
                     writeDayToStorage(rec.date, rec.snapshot);
                     if (rec.date === currentDate) dayData = rec.snapshot;
+                    pushDayStateToSheet(rec.date, false);
                 } else if (rec.kind === "staff_delete") {
                     staffList.splice(Math.min(rec.staffIdx, staffList.length), 0, rec.staffObj);
                     try {
@@ -2631,6 +2636,7 @@
                     dayData = readDayFromStorage(currentDate);
                     saveStaffAndPrefs();
                     applyLanguageUI();
+                    pushDayStateToSheet(currentDate, false);
                 }
 
                 renderEntryView();
