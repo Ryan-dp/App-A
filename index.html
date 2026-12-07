@@ -3073,7 +3073,81 @@
             /* =================================================================
                GOOGLE SHEETS SYNC (USES COMPUTED PAYOUT + FULL STATE BY GOOGLE USER)
             ================================================================= */
-            window.handleSyncGoogleSheet = async function () {
+                         function pushDayStateToSheet(targetIso, forceDelete) {
+                if (!googleUser || !googleUser.email) return;
+                var iso = targetIso || currentDate;
+                var shaped = (iso === currentDate) ? ensureDayShape(dayData) : readDayFromStorage(iso);
+                var hasAnyBill = shaped.some(function (r) {
+                    return r.work.length > 0 || r.tip.length > 0;
+                });
+
+                var bodyPayload;
+                if (forceDelete || !hasAnyBill) {
+                    bodyPayload = {
+                        action: "delete_day",
+                        userEmail: googleUser.email,
+                        googleSub: googleUser.sub || "",
+                        shopCode: DEFAULT_SHOP_CODE,
+                        date: iso,
+                        updatedAt: Date.now(),
+                        staffList: staffList,
+                        dayData: shaped,
+                        rows: []
+                    };
+                } else {
+                    var rows = [];
+                    for (var i = 0; i < staffList.length; i++) {
+                        var person = staffList[i];
+                        var workTotal = sumList(shaped[i].work);
+                        var tipTotal = sumList(shaped[i].tip);
+                        if (workTotal === 0 && tipTotal === 0) continue;
+
+                        var commissionEarned = roundMoney(workTotal * (person.workPct / 100));
+                        var checkAmount = roundMoney(commissionEarned * (person.checkPct / 100));
+                        var cashFromWork = roundMoney(commissionEarned * (person.cashPct / 100));
+                        var cashTotal = (prefs.tipMode === "separate")
+                            ? cashFromWork
+                            : roundMoney(cashFromWork + tipTotal);
+                        var totalPay = (prefs.tipMode === "separate")
+                            ? roundMoney(checkAmount + cashTotal + tipTotal)
+                            : roundMoney(checkAmount + cashTotal);
+
+                        rows.push({
+                            date: iso,
+                            staffName: person.name,
+                            workAmount: workTotal,
+                            tipAmount: tipTotal,
+                            workPct: person.workPct,
+                            checkPct: person.checkPct,
+                            cashPct: person.cashPct,
+                            sharedWork: commissionEarned,
+                            checkAmount: checkAmount,
+                            cashFromWork: cashFromWork,
+                            totalCash: cashTotal,
+                            totalPay: totalPay
+                        });
+                    }
+
+                    bodyPayload = {
+                        userEmail: googleUser.email,
+                        googleSub: googleUser.sub || "",
+                        shopCode: DEFAULT_SHOP_CODE,
+                        date: iso,
+                        updatedAt: Date.now(),
+                        staffList: staffList,
+                        dayData: shaped,
+                        rows: rows
+                    };
+                }
+
+                fetch(GOOGLE_SHEET_WEB_APP_URL, {
+                    method: "POST",
+                    mode: "no-cors",
+                    headers: { "Content-Type": "text/plain;charset=utf-8" },
+                    body: JSON.stringify(bodyPayload)
+                }).catch(function () {});
+            }
+              window.handleSyncGoogleSheet = async function () {
                 var btn = document.getElementById("syncSheetBtn");
                 var calc = computePayoutRows();
                 var workDate = (scopeMode === "range") ? (rangeEnd || rangeStart || currentDate) : currentDate;
@@ -3217,6 +3291,7 @@
             window.deleteHistoryDay = function (iso) {
                 try {
                     localStorage.removeItem(STORAGE.DAY_PREFIX + iso);
+                     pushDayStateToSheet(iso, true);
                 } catch (e) {}
                 if (iso === currentDate) {
                     dayData = createEmptyDay();
