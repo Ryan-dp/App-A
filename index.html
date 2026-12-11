@@ -3539,5 +3539,65 @@
             initGoogleSignIn();
         })();
     </script>
+    <script>
+(function () {
+    function injectBulkAddButton() {
+        var container = document.getElementById("staff-cards-container");
+        if (!container || document.getElementById("bulk-add-all-wrap")) return;
+
+        var wrap = document.createElement("div");
+        wrap.id = "bulk-add-all-wrap";
+        wrap.style.cssText = "margin-top: 4px; display: flex; flex-direction: column; gap: 6px;";
+
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.id = "btn-bulk-add-all";
+        btn.className = "primary-btn";
+        btn.style.cssText = "width: 100%; min-height: 50px; font-size: 15px; background: #059669; color: #FFFFFF; box-shadow: 0 4px 12px rgba(5, 150, 105, 0.25);";
+
+        function updateLabel() {
+            var isEn = document.documentElement.lang === "en";
+            btn.textContent = isEn ? "+ Add All Entered Amounts" : "+ Cộng Tất Cả Các Ô Đã Nhập";
+        }
+        updateLabel();
+
+        btn.onclick = function () {
+            var inputs = document.querySelectorAll("#staff-cards-container input.num-input");
+            var addedCount = 0;
+
+            inputs.forEach(function (inp) {
+                var val = parseFloat(inp.value);
+                if (!isNaN(val) && val > 0) {
+                    var plusBtn = inp.parentElement ? inp.parentElement.querySelector(".add-plus-btn") : null;
+                    if (plusBtn) {
+                        plusBtn.click();
+                        addedCount++;
+                    }
+                }
+            });
+
+            if (addedCount === 0 && inputs.length > 0) {
+                inputs[0].focus();
+            }
+        };
+
+        wrap.appendChild(btn);
+        container.parentNode.insertBefore(wrap, container.nextSibling);
+
+        var langBtn = document.getElementById("lang-toggle-btn");
+        if (langBtn) {
+            langBtn.addEventListener("click", function () {
+                setTimeout(updateLabel, 20);
+            });
+        }
+    }
+
+    if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", injectBulkAddButton);
+    } else {
+        injectBulkAddButton();
+    }
+})();
+</script>
 </body>
 </html>
